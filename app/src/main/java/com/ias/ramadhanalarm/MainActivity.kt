@@ -1,47 +1,46 @@
 package com.ias.ramadhanalarm
 
 import android.Manifest
-import android.content.Context
-import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Geocoder
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.ias.ramadhanalarm.alarm.AlarmRescheduler
+import com.ias.ramadhanalarm.alarm.AlarmScheduler
+import com.ias.ramadhanalarm.data.LocationProvider
+import com.ias.ramadhanalarm.domain.PrayerCalculator
 import com.ias.ramadhanalarm.domain.model.PrayerRow
-import com.ias.ramadhanalarm.ui.theme.RamadhanAlarmTheme
+import com.ias.ramadhanalarm.work.WorkSchedulers
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.launch
+import java.time.ZonedDateTime
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-
         setContent {
-            RamadhanAlarmTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { inner ->
-                    MainScreen(modifier = Modifier.padding(inner))
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    MainScreenAuto()
                 }
             }
         }
@@ -49,144 +48,246 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun MainScreen(modifier: Modifier = Modifier) {
+private fun MainScreenAuto() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
-    var status by remember { mutableStateOf("Ready") }
-    var scheduleRows by remember { mutableStateOf<List<PrayerRow>>(emptyList()) }
-
-    val zoneId = remember { ZoneId.systemDefault() }
-
-    val nextLine = remember(scheduleRows) {
-        computeNextLine(scheduleRows, zoneId)
+    fun hasLocationPermissionNow(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        val okLocation =
-            (result[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
-                    (result[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
-
-        val okNotif = if (Build.VERSION.SDK_INT >= 33) {
-            result[Manifest.permission.POST_NOTIFICATIONS] == true
-        } else true
-
-        status = when {
-            !okLocation -> "Location permission denied"
-            !okNotif -> "Notification permission denied"
-            else -> "Permissions granted"
-        }
+    var hasLocationPermission by remember { mutableStateOf(hasLocationPermissionNow()) }
+    var statusText by remember {
+        mutableStateOf(
+            if (hasLocationPermission) "Detecting location..." else "Request location permission to start"
+        )
     }
+    var lastScheduledText by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = modifier.padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text("Ramadhan Alarm")
-        Spacer(Modifier.height(2.dp))
+    var loading by remember { mutableStateOf(false) }
+    var rows by remember { mutableStateOf<List<PrayerRow>>(emptyList()) }
+    var currentArea by remember { mutableStateOf<String?>(null) }
 
-        Text("Status: $status")
-        Text("Timezone: ${zoneId.id}")
-        if (nextLine.isNotBlank()) {
-            Text(nextLine)
+    val locationLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestMultiplePermissions()
+        ) { result ->
+            val fine = result[Manifest.permission.ACCESS_FINE_LOCATION] == true
+            val coarse = result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            hasLocationPermission = fine || coarse
+            statusText = if (hasLocationPermission) "Detecting location..." else "Permission denied"
         }
 
-        Spacer(Modifier.height(6.dp))
+    val notifLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { isGranted ->
+            statusText = if (isGranted) "Notification granted" else "Notification denied"
+        }
 
-        Button(onClick = {
-            val perms = mutableListOf(
+    fun requestLocationPermission() {
+        locationLauncher.launch(
+            arrayOf(
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION
             )
-            if (Build.VERSION.SDK_INT >= 33) {
-                perms.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            permissionLauncher.launch(perms.toTypedArray())
-        }) {
-            Text("Request Permissions")
-        }
+        )
+    }
 
-        Button(onClick = {
-            // test alarm: set 1 menit lagi -> pakai AlarmScheduler yang sudah ada
-            // (kalau kamu sudah punya function test, panggil itu di sini)
-            status = "Test Alarm: gunakan fungsi test yang sudah kamu punya"
-        }) {
-            Text("Test Alarm (1 menit lagi)")
-        }
-
-        Button(onClick = {
-            scope.launch {
-                status = "Setting alarm..."
-                val msg = AlarmRescheduler(context).scheduleImsakAndIftarToday()
-                status = msg
-            }
-        }) {
-            Text("Set Imsak & Buka (hari ini)")
-        }
-
-        Button(onClick = {
-            // DULU ERROR enqueueNow() -> sekarang dibuat aman.
-            status = "Worker test disabled (function not found)"
-        }) {
-            Text("Run Worker Now (test)")
-        }
-
-        Button(onClick = {
-            scope.launch {
-                status = "Loading schedule..."
-                val rows = AlarmRescheduler(context).getTodayScheduleRows()
-                scheduleRows = rows ?: emptyList()
-                status = if (rows == null) "Lokasi belum tersedia (nyalakan GPS lalu coba lagi)." else "Schedule loaded (today)"
-            }
-        }) {
-            Text("Refresh Schedule (Today)")
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        Text("Jadwal Hari Ini")
-        if (scheduleRows.isEmpty()) {
-            Text("-")
+    fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            scheduleRows.forEach { row ->
-                val hhmm = formatHHmm(row.timeMillis, zoneId)
-                val countdown = formatCountdown(row.timeMillis)
-                Text("${row.label}: $hhmm ($countdown)")
+            statusText = "Notification not required (< Android 13)"
+        }
+    }
+
+    fun reverseGeocode(lat: Double, lon: Double): String? {
+        return try {
+            val geocoder = Geocoder(context, Locale.getDefault())
+            val results = geocoder.getFromLocation(lat, lon, 1)
+            val a = results?.firstOrNull() ?: return null
+            val city = a.locality ?: a.subAdminArea
+            val state = a.adminArea
+            val country = a.countryName
+            listOfNotNull(city, state, country).joinToString(", ").ifBlank { null }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun anyTimeToMillis(value: Any?, zoneId: ZoneId): Long {
+        return when (value) {
+            null -> 0L
+            is Long -> value
+            is Int -> value.toLong()
+            is Date -> value.time
+            is Instant -> value.toEpochMilli()
+            is ZonedDateTime -> value.toInstant().toEpochMilli()
+            is LocalDateTime -> value.atZone(zoneId).toInstant().toEpochMilli()
+            else -> 0L
+        }
+    }
+
+    // AUTO LOAD: deteksi lokasi -> hitung jadwal -> schedule alarm -> pasang worker harian
+    LaunchedEffect(hasLocationPermission) {
+        if (!hasLocationPermission) {
+            rows = emptyList()
+            loading = false
+            lastScheduledText = null
+            return@LaunchedEffect
+        }
+
+        loading = true
+        rows = emptyList()
+
+        val provider = LocationProvider(context)
+
+        var loc = provider.getCurrentLatLon(timeoutMs = 8_000L)
+        if (loc == null) {
+            delay(1200)
+            loc = provider.getCurrentLatLon(timeoutMs = 8_000L)
+        }
+
+        if (loc == null) {
+            loading = false
+            statusText = "Lokasi belum terbaca. Aktifkan GPS / set lokasi emulator (Extended controls > Location)."
+            return@LaunchedEffect
+        }
+
+        val zoneId = ZoneId.systemDefault()
+
+        val times = PrayerCalculator().calculateToday(
+            lat = loc.lat,
+            lon = loc.lon,
+            zoneId = zoneId,
+            imsakMinutesBeforeFajr = 10
+        )
+
+        rows = listOf(
+            PrayerRow("IMSAK", "Imsak", anyTimeToMillis(times.imsak, zoneId)),
+            PrayerRow("FAJR", "Subuh", anyTimeToMillis(times.fajr, zoneId)),
+            PrayerRow("DHUHR", "Dzuhur", anyTimeToMillis(times.dhuhr, zoneId)),
+            PrayerRow("ASR", "Ashar", anyTimeToMillis(times.asr, zoneId)),
+            PrayerRow("MAGHRIB", "Maghrib", anyTimeToMillis(times.maghrib, zoneId)),
+            PrayerRow("ISHA", "Isya", anyTimeToMillis(times.isha, zoneId)),
+        )
+
+        currentArea = reverseGeocode(loc.lat, loc.lon)
+        statusText = buildString {
+            append("Lokasi: ")
+            append(String.format(Locale.getDefault(), "%.5f, %.5f", loc.lat, loc.lon))
+            if (!currentArea.isNullOrBlank()) append(" • ").append(currentArea)
+        }
+
+        // Auto schedule alarm IMSAK + IFTAR hari ini
+        val scheduleResult = AlarmRescheduler(context).scheduleImsakAndIftarToday()
+        statusText = scheduleResult
+        lastScheduledText = "Last scheduled: " + SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault())
+            .format(Date())
+
+        // Pastikan reschedule harian jam 00:05 (jadwal berubah tiap hari)
+        WorkSchedulers.ensureDailyReschedule(context)
+
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Ramadhan Alarm", style = MaterialTheme.typography.headlineSmall)
+        Text("Location permission: ${if (hasLocationPermission) "Granted" else "Not granted"}")
+        Text("Status: $statusText")
+
+        if (!currentArea.isNullOrBlank()) {
+            Text("Current area: $currentArea")
+        }
+        if (!lastScheduledText.isNullOrBlank()) {
+            Text(lastScheduledText!!)
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = { requestLocationPermission() },
+                enabled = !hasLocationPermission
+            ) {
+                Text(if (hasLocationPermission) "Location Granted" else "Request Location")
             }
+
+            OutlinedButton(onClick = { requestNotificationPermission() }) {
+                Text("Request Notification")
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = {
+                    // test IMSAK 20 detik
+                    AlarmScheduler(context).scheduleInMillis("IMSAK", System.currentTimeMillis() + 20_000)
+                    // test IFTAR 40 detik
+                    AlarmScheduler(context).scheduleInMillis("IFTAR", System.currentTimeMillis() + 40_000)
+                    statusText = "TEST scheduled: IMSAK(20s) & IFTAR(40s)"
+                }
+            ) { Text("Test Alarm (20/40s)") }
+
+            OutlinedButton(
+                onClick = {
+                    AlarmRescheduler(context).cancelRamadhanAlarms()
+                    statusText = "Alarm IMSAK & IFTAR canceled"
+                }
+            ) {
+                Text("Cancel Alarms")
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+        if (loading) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        }
+
+        if (rows.isEmpty() && !loading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Jadwal belum tampil. Izinkan lokasi dan pastikan GPS aktif.")
+            }
+        } else if (rows.isNotEmpty()) {
+            ScheduleList(rows = rows)
         }
     }
 }
 
-private fun computeNextLine(rows: List<PrayerRow>, zoneId: ZoneId): String {
-    if (rows.isEmpty()) return ""
-    val now = System.currentTimeMillis()
-    val next = rows
-        .sortedBy { it.timeMillis }
-        .firstOrNull { it.timeMillis > now }
-        ?: return ""
+@Composable
+private fun ScheduleList(rows: List<PrayerRow>) {
+    val sdf = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    val hhmm = formatHHmm(next.timeMillis, zoneId)
-    val cd = formatCountdown(next.timeMillis)
-    return "Next: ${next.label} @ $hhmm (in $cd)"
-}
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(rows) { row ->
+            val timeText = if (row.timeMillis > 0) sdf.format(Date(row.timeMillis)) else "-"
 
-private fun formatHHmm(epochMillis: Long, zoneId: ZoneId): String {
-    val dt = Instant.ofEpochMilli(epochMillis).atZone(zoneId).toLocalTime()
-    return dt.format(DateTimeFormatter.ofPattern("HH:mm"))
-}
-
-private fun formatCountdown(targetMillis: Long): String {
-    val diff = targetMillis - System.currentTimeMillis()
-    if (diff <= 0) return "0m"
-    val totalMin = TimeUnit.MILLISECONDS.toMinutes(diff)
-    val days = totalMin / (24 * 60)
-    val hours = (totalMin % (24 * 60)) / 60
-    val mins = totalMin % 60
-    return when {
-        days > 0 -> "${days}j ${hours}h ${mins}m lagi"
-        hours > 0 -> "${hours}h ${mins}m lagi"
-        else -> "${mins}m lagi"
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(row.label)
+                    Text(timeText)
+                }
+            }
+        }
     }
 }

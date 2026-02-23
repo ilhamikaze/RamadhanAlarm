@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
+    <!-- Wake screen for full screen alarm -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Android 12+ exact alarm -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" tools:targetApi="s" />
@@ -24,6 +27,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.RamadhanAlarm"
         tools:targetApi="31">
+
+        <!-- Full screen alarm activity -->
+        <activity
+            android:name=".alarm.AlarmActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true" />
 
         <activity
             android:name=".MainActivity"
@@ -45,7 +57,7 @@
         <receiver
             android:name=".alarm.BootReceiver"
             android:enabled="true"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />

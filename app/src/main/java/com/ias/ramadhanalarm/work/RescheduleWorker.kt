@@ -14,7 +14,7 @@ class RescheduleWorker(
         return try {
             AlarmRescheduler(applicationContext).scheduleImsakAndIftarToday()
             Result.success()
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
             Result.retry()
         }
     }

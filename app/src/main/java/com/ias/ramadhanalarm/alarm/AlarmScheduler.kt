@@ -10,51 +10,78 @@ import android.util.Log
 
 class AlarmScheduler(private val context: Context) {
 
-    private val alarmManager =
-        context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+    private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-    fun scheduleInMillis(type: String, triggerAtMillis: Long) {
-        val am = alarmManager ?: return
-
+    private fun buildPendingIntent(type: String): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
-            action = "RAMADHAN_ALARM_$type"
             putExtra("type", type)
         }
 
-        val pi = PendingIntent.getBroadcast(
+        return PendingIntent.getBroadcast(
             context,
-            type.hashCode(),
+            type.hashCode(), // konsisten untuk IMSAK/IFTAR/TEST
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
 
-        am.cancel(pi)
-
-        val canExact = canScheduleExact(am)
-
-        try {
-            if (canExact) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
-                Log.d("RamadhanAlarm", "Exact alarm scheduled: $type")
-            } else {
-                am.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
-                Log.w("RamadhanAlarm", "Exact alarm not allowed, fallback set(): $type")
+    /**
+     * Jadwalkan alarm pada epochMillis tertentu (UTC millis).
+     */
+    fun scheduleInMillis(type: String, triggerAtMillis: Long) {
+        // Android 12+ exact alarm rules: kalau tidak diizinkan, log saja
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val canExact = alarmManager.canScheduleExactAlarms()
+            if (!canExact) {
+                Log.w(
+                    "RamadhanAlarm",
+                    "Exact alarm not allowed. User may need to enable exact alarm permission in settings."
+                )
+                // app tetap jalan, tapi alarm exact bisa tidak akurat.
             }
-        } catch (e: Exception) {
-            Log.e("RamadhanAlarm", "Failed scheduling alarm", e)
-            am.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
         }
+
+        val pi = buildPendingIntent(type)
+
+        // Cancel dulu supaya tidak double
+        alarmManager.cancel(pi)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAtMillis,
+                pi
+            )
+        } else {
+            alarmManager.setExact(
+                AlarmManager.RTC_WAKEUP,
+                triggerAtMillis,
+                pi
+            )
+        }
+
+        Log.d("RamadhanAlarm", "Exact alarm scheduled type=$type at=$triggerAtMillis")
     }
 
-    fun getExactAlarmSettingsIntent(): Intent? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
-        } else null
+    /**
+     * Cancel alarm berdasarkan type.
+     */
+    fun cancel(type: String) {
+        val pi = buildPendingIntent(type)
+        alarmManager.cancel(pi)
+        Log.d("RamadhanAlarm", "Alarm canceled type=$type")
     }
 
-    private fun canScheduleExact(am: AlarmManager): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            am.canScheduleExactAlarms()
-        } else true
+    /**
+     * Helper kalau kamu mau arahkan user ke settings exact alarm (Android 12+)
+     * (opsional dipakai dari UI).
+     */
+    fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(intent)
+        }
     }
 }
