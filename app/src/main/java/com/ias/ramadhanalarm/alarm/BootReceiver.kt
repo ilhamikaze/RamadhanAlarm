@@ -3,17 +3,21 @@ package com.ias.ramadhanalarm.alarm
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.util.Log
-import com.ias.ramadhanalarm.work.WorkSchedulers
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.ias.ramadhanalarm.work.RescheduleWorker
 
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent?) {
-        val action = intent?.action ?: return
+    override fun onReceive(context: Context, intent: Intent) {
+        // Jangan eksekusi network langsung di BroadcastReceiver.
+        // Enqueue WorkManager untuk reschedule alarm.
+        val work = OneTimeWorkRequestBuilder<RescheduleWorker>().build()
 
-        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
-            Log.d("RamadhanAlarm", "BootReceiver: ensure daily worker + run once")
-            WorkSchedulers.ensureDailyReschedule(context)
-            WorkSchedulers.runOnceNow(context)
-        }
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "ramadhan_reschedule_on_boot",
+            ExistingWorkPolicy.REPLACE,
+            work
+        )
     }
 }

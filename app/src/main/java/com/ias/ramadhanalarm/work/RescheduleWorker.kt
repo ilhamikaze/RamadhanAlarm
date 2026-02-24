@@ -12,7 +12,8 @@ class RescheduleWorker(
 
     override suspend fun doWork(): Result {
         return try {
-            AlarmRescheduler(applicationContext).scheduleImsakAndIftarToday()
+            // reschedule semua alarm hari ini (SAHUR, IMSAK, SUBUH, DZUHUR, ASHAR, MAGHRIB, ISHA)
+            AlarmRescheduler.rescheduleToday(applicationContext)
             Result.success()
         } catch (_: Throwable) {
             Result.retry()

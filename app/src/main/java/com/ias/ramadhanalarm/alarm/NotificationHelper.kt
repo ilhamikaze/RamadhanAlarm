@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import com.ias.ramadhanalarm.MainActivity
 import com.ias.ramadhanalarm.R
 
 class NotificationHelper(private val context: Context) {
@@ -18,18 +17,19 @@ class NotificationHelper(private val context: Context) {
     private val channelDefault = "ramadhan_alarm_default"
     private val channelImsak = "ramadhan_alarm_imsak"
     private val channelIftar = "ramadhan_alarm_iftar"
+    private val channelSahur = "ramadhan_alarm_sahur"
 
-    private fun buildSoundUri(type: String): Uri? {
-        return try {
-            val resId = when (type) {
-                "IMSAK" -> R.raw.imsak
-                "IFTAR" -> R.raw.iftar
-                else -> 0
-            }
-            if (resId == 0) android.provider.Settings.System.DEFAULT_ALARM_ALERT_URI
-            else Uri.parse("android.resource://${context.packageName}/$resId")
-        } catch (_: Throwable) {
+    private fun buildSoundUri(type: String): Uri {
+        val resId = when (type) {
+            "SAHUR" -> R.raw.sahur
+            "IMSAK" -> R.raw.imsak
+            "IFTAR" -> R.raw.iftar
+            else -> 0
+        }
+        return if (resId == 0) {
             android.provider.Settings.System.DEFAULT_ALARM_ALERT_URI
+        } else {
+            Uri.parse("android.resource://${context.packageName}/$resId")
         }
     }
 
@@ -38,25 +38,20 @@ class NotificationHelper(private val context: Context) {
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        fun createIfNotExist(id: String, name: String, desc: String, sound: Uri?) {
-            // NOTE: channel tidak bisa diubah suaranya setelah dibuat.
-            // Kalau kamu ubah sound, harus uninstall app / hapus channel.
+        fun createIfNotExist(id: String, name: String, desc: String, sound: Uri) {
             val existing = nm.getNotificationChannel(id)
             if (existing != null) return
 
-            val importance = NotificationManager.IMPORTANCE_HIGH
-            val channel = NotificationChannel(id, name, importance).apply {
+            val channel = NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH).apply {
                 description = desc
                 enableVibration(true)
                 setShowBadge(true)
 
-                if (sound != null) {
-                    val attrs = AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                    setSound(sound, attrs)
-                }
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                setSound(sound, attrs)
             }
             nm.createNotificationChannel(channel)
         }
@@ -67,14 +62,18 @@ class NotificationHelper(private val context: Context) {
             "Notifikasi Ramadhan Alarm",
             android.provider.Settings.System.DEFAULT_ALARM_ALERT_URI
         )
-
         createIfNotExist(
             channelImsak,
             "Ramadhan Alarm - Imsak",
             "Alarm waktu Imsak",
             buildSoundUri("IMSAK")
         )
-
+        createIfNotExist(
+            channelSahur,
+            "Ramadhan Alarm - Sahur",
+            "Pengingat sahur (1 jam sebelum imsak)",
+            buildSoundUri("SAHUR")
+        )
         createIfNotExist(
             channelIftar,
             "Ramadhan Alarm - Iftar",
@@ -86,13 +85,16 @@ class NotificationHelper(private val context: Context) {
     fun showAlarm(notificationId: Int, type: String, title: String, message: String) {
         ensureChannel(type)
 
-        val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
+        // ✅ No reference to MainActivity. This works even if you rename packages/classes.
+        val launchIntent: Intent = context.packageManager
+            .getLaunchIntentForPackage(context.packageName)
+            ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP) }
+            ?: Intent() // fallback (rare)
+
         val openAppPi = PendingIntent.getActivity(
             context,
             1001,
-            openAppIntent,
+            launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -119,7 +121,7 @@ class NotificationHelper(private val context: Context) {
         )
 
         val fsIntent = Intent(context, AlarmActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra("type", type)
         }
         val fullScreenPi = PendingIntent.getActivity(
@@ -130,6 +132,7 @@ class NotificationHelper(private val context: Context) {
         )
 
         val channelForNotif = when (type) {
+            "SAHUR" -> channelSahur
             "IMSAK" -> channelImsak
             "IFTAR" -> channelIftar
             else -> channelDefault
@@ -149,7 +152,7 @@ class NotificationHelper(private val context: Context) {
             .addAction(0, "SNOOZE 5m", snoozePi)
             .addAction(0, "STOP", stopPi)
 
-        // Android < O: sound bisa per-notification
+        // Android < O: sound can be set per notification
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             builder.setSound(buildSoundUri(type))
         }

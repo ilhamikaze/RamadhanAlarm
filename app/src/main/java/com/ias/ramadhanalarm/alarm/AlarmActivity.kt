@@ -16,7 +16,6 @@ class AlarmActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // tampil di lockscreen + nyalakan layar (best effort)
         @Suppress("DEPRECATION")
         window.addFlags(
             WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
@@ -26,11 +25,13 @@ class AlarmActivity : ComponentActivity() {
 
         val type = intent?.getStringExtra("type") ?: "UNKNOWN"
         val title = when (type) {
+            "SAHUR" -> "Waktunya Sahur"
             "IMSAK" -> "Waktu Imsak"
             "IFTAR" -> "Waktu Berbuka (Maghrib)"
             else -> "Ramadhan Alarm"
         }
         val message = when (type) {
+            "SAHUR" -> "1 jam lagi Imsak. Sahur dulu ya."
             "IMSAK" -> "Saatnya bersiap puasa."
             "IFTAR" -> "Saatnya berbuka puasa."
             else -> "Reminder."
@@ -43,7 +44,6 @@ class AlarmActivity : ComponentActivity() {
                         title = title,
                         message = message,
                         onStop = {
-                            // stop = hilangkan notifikasi + tutup layar
                             NotificationHelper(this).cancel(type.hashCode())
                             finish()
                         }

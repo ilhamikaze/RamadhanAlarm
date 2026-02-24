@@ -1,88 +1,99 @@
 package com.ias.ramadhanalarm.alarm
 
 import android.content.Context
-import android.util.Log
-import com.ias.ramadhanalarm.data.LocationProvider
-import com.ias.ramadhanalarm.domain.PrayerCalculator
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.ias.ramadhanalarm.domain.model.PrayerRow
-import com.ias.ramadhanalarm.domain.timeMillis
+import com.ias.ramadhanalarm.network.ApiClient
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
+import kotlin.coroutines.resume
 
-class AlarmRescheduler(private val context: Context) {
+object AlarmRescheduler {
 
-    private val fallbackLat = -6.200000
-    private val fallbackLon = 106.816666
-
-    suspend fun scheduleImsakAndIftarToday(): String {
-        return try {
-            val loc = LocationProvider(context).getCurrentLatLon(timeoutMs = 8_000L)
-            val lat = loc?.lat ?: fallbackLat
-            val lon = loc?.lon ?: fallbackLon
-
-            val zoneId = ZoneId.systemDefault()
-
-            val times = PrayerCalculator().calculateToday(
-                lat = lat,
-                lon = lon,
-                zoneId = zoneId,
-                imsakMinutesBeforeFajr = 10
-            )
-
-            val scheduler = AlarmScheduler(context)
-
-            val now = System.currentTimeMillis()
-            val imsakMs = normalizeIfPast(times.imsak.timeMillis, now)
-            val iftarMs = normalizeIfPast(times.maghrib.timeMillis, now)
-
-            scheduler.scheduleInMillis("IMSAK", imsakMs)
-            scheduler.scheduleInMillis("IFTAR", iftarMs)
-
-            "Alarm set: IMSAK & IFTAR."
-        } catch (t: Throwable) {
-            Log.e("RamadhanAlarm", "scheduleImsakAndIftarToday error", t)
-            "Error set alarm: ${t.message ?: "unknown"}"
+    suspend fun rescheduleToday(context: Context) {
+        val rows = getTodayScheduleRows(context)
+        if (rows.isNotEmpty()) {
+            AlarmScheduler.scheduleAll(context, rows)
         }
     }
 
-    suspend fun getTodayScheduleRows(): List<PrayerRow> {
-        return try {
-            val loc = LocationProvider(context).getCurrentLatLon(timeoutMs = 8_000L)
-            val lat = loc?.lat ?: fallbackLat
-            val lon = loc?.lon ?: fallbackLon
+    suspend fun getTodayScheduleRows(context: Context): List<PrayerRow> {
+        val loc = getCurrentLatLon(context) ?: return emptyList()
+        val lat = loc.first
+        val lon = loc.second
 
-            val zoneId = ZoneId.systemDefault()
+        val today = LocalDate.now()
+        val dateStr = String.format(
+            "%02d-%02d-%04d",
+            today.dayOfMonth,
+            today.monthValue,
+            today.year
+        ) // dd-MM-yyyy
 
-            val times = PrayerCalculator().calculateToday(
-                lat = lat,
-                lon = lon,
-                zoneId = zoneId,
-                imsakMinutesBeforeFajr = 10
-            )
+        val apiRes = ApiClient.aladhanApi.timingsByCoordinates(
+            date = dateStr,
+            latitude = lat,
+            longitude = lon,
+            method = 11
+        )
 
-            listOf(
-                PrayerRow("IMSAK", "Imsak", times.imsak.timeMillis),
-                PrayerRow("FAJR", "Subuh", times.fajr.timeMillis),
-                PrayerRow("DHUHR", "Dzuhur", times.dhuhr.timeMillis),
-                PrayerRow("ASR", "Ashar", times.asr.timeMillis),
-                PrayerRow("MAGHRIB", "Maghrib", times.maghrib.timeMillis),
-                PrayerRow("ISHA", "Isya", times.isha.timeMillis),
-            )
-        } catch (t: Throwable) {
-            emptyList()
+        if (apiRes.code != 200) return emptyList()
+
+        val t = apiRes.data.timings
+
+        fun extractHHmm(raw: String): String? {
+            val m = Regex("""\b(\d{2}:\d{2})\b""").find(raw)
+            return m?.groupValues?.get(1)
         }
+
+        fun todayMillisFromHHmm(hhmm: String): Long {
+            val zone = ZoneId.systemDefault()
+            val d = LocalDate.now(zone)
+            val time = LocalTime.parse(hhmm)
+            return ZonedDateTime.of(d, time, zone).toInstant().toEpochMilli()
+        }
+
+        val imsakHHmm = extractHHmm(t.imsak) ?: return emptyList()
+        val fajrHHmm = extractHHmm(t.fajr) ?: return emptyList()
+        val dhuhrHHmm = extractHHmm(t.dhuhr) ?: return emptyList()
+        val asrHHmm = extractHHmm(t.asr) ?: return emptyList()
+        val maghribHHmm = extractHHmm(t.maghrib) ?: return emptyList()
+        val ishaHHmm = extractHHmm(t.isha) ?: return emptyList()
+
+        val imsakMs = todayMillisFromHHmm(imsakHHmm)
+        val sahurMs = imsakMs - (60L * 60L * 1000L) // 1 jam sebelum imsak
+
+        return listOf(
+            PrayerRow(key = "SAHUR", label = "Sahur (+1 jam)", timeMillis = sahurMs),
+            PrayerRow(key = "IMSAK", label = "Imsak", timeMillis = imsakMs),
+            PrayerRow(key = "SUBUH", label = "Subuh", timeMillis = todayMillisFromHHmm(fajrHHmm)),
+            PrayerRow(key = "DZUHUR", label = "Dzuhur", timeMillis = todayMillisFromHHmm(dhuhrHHmm)),
+            PrayerRow(key = "ASHAR", label = "Ashar", timeMillis = todayMillisFromHHmm(asrHHmm)),
+            PrayerRow(key = "MAGHRIB", label = "Maghrib", timeMillis = todayMillisFromHHmm(maghribHHmm)),
+            PrayerRow(key = "ISHA", label = "Isya", timeMillis = todayMillisFromHHmm(ishaHHmm)),
+        )
     }
 
-    fun cancelRamadhanAlarms() {
-        try {
-            val scheduler = AlarmScheduler(context)
-            scheduler.cancel("IMSAK")
-            scheduler.cancel("IFTAR")
-        } catch (t: Throwable) {
-            Log.e("RamadhanAlarm", "cancelRamadhanAlarms error", t)
-        }
-    }
+    private suspend fun getCurrentLatLon(context: Context): Pair<Double, Double>? {
+        val fused = LocationServices.getFusedLocationProviderClient(context)
 
-    private fun normalizeIfPast(triggerAtMillis: Long, now: Long): Long {
-        return if (triggerAtMillis > now) triggerAtMillis else triggerAtMillis + 24L * 60L * 60L * 1000L
+        val last = suspendCancellableCoroutine<android.location.Location?> { cont ->
+            fused.lastLocation
+                .addOnSuccessListener { cont.resume(it) }
+                .addOnFailureListener { cont.resume(null) }
+        }
+        if (last != null) return Pair(last.latitude, last.longitude)
+
+        return suspendCancellableCoroutine { cont ->
+            fused.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
+                .addOnSuccessListener { loc ->
+                    if (loc == null) cont.resume(null) else cont.resume(Pair(loc.latitude, loc.longitude))
+                }
+                .addOnFailureListener { cont.resume(null) }
+        }
     }
 }
